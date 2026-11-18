@@ -1,7 +1,7 @@
+*.pyc
+.claude/
+.pytest_cache/
 .venv/
 __pycache__/
-*.pyc
-.pytest_cache/
-runs/
 data/*.pcap
-.claude/
+runs/

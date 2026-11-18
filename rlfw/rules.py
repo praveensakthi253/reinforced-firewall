@@ -34,6 +34,9 @@ class Rule:
     reason: str = ""
     confidence: float = 0.0
     hits: int = 0
+    category: str = ""
+    explanation: str = ""
+    factors: list = field(default_factory=list)
 
     @property
     def action_name(self) -> str:
@@ -135,7 +138,11 @@ class IptablesBackend:
 
 # ------------------------------------------------------------------- engine
 class RuleEngine:
-    def __init__(self, backend=None, ttl: int = 30, origin: str = "rl", rate_pps: int = RATE_LIMIT_PPS):
+    """Guardrails: an allowlist that can never be blocked, and a cap on how many
+    new rules may be created per tick (limits the blast radius of a bad model)."""
+
+    def __init__(self, backend=None, ttl: int = 30, origin: str = "rl", rate_pps: int = RATE_LIMIT_PPS,
+                 max_new_per_tick: Optional[int] = None):
         self.backend = backend or MemoryBackend()
         self.ttl = ttl
         self.origin = origin
@@ -143,6 +150,30 @@ class RuleEngine:
         self.rules: Dict[str, Rule] = {}
         self._ids = itertools.count(1)
         self.events: List[RuleEvent] = []
+        self.allowlist: Dict[str, object] = {}
+        self.max_new_per_tick = max_new_per_tick
+        self._new_this_tick = (None, 0)
+        self.suppressed = {"allowlist": 0, "rate_cap": 0, "analyst_pin": 0}
+        self.pinned: Dict[str, int] = {}  # src -> action an analyst fixed; the policy can't override
+
+    # ------------------------------------------------------------- allowlist
+    def allow(self, entry: str, tick: int = 0) -> List[RuleEvent]:
+        """Add an IP/CIDR to the allowlist and lift any rule it covers."""
+        net = ipaddress.ip_network(entry, strict=False)
+        self.allowlist[str(net)] = net
+        return [self._remove(r, tick, "REMOVE") for r in list(self.rules.values()) if self.is_allowed(r.src)]
+
+    def disallow(self, entry: str) -> None:
+        self.allowlist.pop(str(ipaddress.ip_network(entry, strict=False)), None)
+
+    def is_allowed(self, src: str) -> bool:
+        if not self.allowlist:
+            return False
+        try:
+            ip = ipaddress.ip_address(src)
+        except ValueError:
+            return False
+        return any(ip in net for net in self.allowlist.values())
 
     def action_for(self, src: str) -> int:
         r = self.rules.get(src)
@@ -163,8 +194,14 @@ class RuleEngine:
 
     def decide(self, src: str, action: int, tick: int, reason: str = "",
                confidence: float = 0.0, ttl: Optional[int] = None,
-               remove_on_allow: bool = True) -> Optional[RuleEvent]:
+               remove_on_allow: bool = True, force: bool = False) -> Optional[RuleEvent]:
         ttl = self.ttl if ttl is None else ttl
+        if src in self.pinned and not force:
+            if action != self.pinned[src]:
+                self.suppressed["analyst_pin"] += 1
+            if self.pinned[src] != ALLOW and src in self.rules:
+                self.rules[src].expires = tick + max(ttl, self.ttl)  # keep pinned blocks alive
+            return None
         cur = self.rules.get(src)
         if action == ALLOW:
             if cur is not None and remove_on_allow:
@@ -174,6 +211,16 @@ class RuleEngine:
             cur.expires = tick + ttl  # refresh, no backend churn
             cur.confidence = confidence
             return None
+        if self.is_allowed(src):
+            self.suppressed["allowlist"] += 1
+            return None
+        if cur is None and self.max_new_per_tick is not None and not force:
+            t, n = self._new_this_tick
+            n = n if t == tick else 0
+            if n >= self.max_new_per_tick:
+                self.suppressed["rate_cap"] += 1
+                return None
+            self._new_this_tick = (tick, n + 1)
         cmds: List[List[str]] = []
         kind = "ADD"
         if cur is not None:

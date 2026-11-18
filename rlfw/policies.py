@@ -1,11 +1,12 @@
 """Firewall policies that drive a RuleEngine: static baseline and RL agent."""
 from __future__ import annotations
 
-from typing import List, Optional
+from typing import Callable, List, Optional
 
 import numpy as np
 
 from .agent import DQNAgent, TransitionStitcher
+from .explain import Explainer, summarize
 from .features import FEATURE_NAMES, FeatureExtractor
 from .rewards import ACTION_NAMES, ALLOW, BLOCK, RATE_LIMIT, RewardConfig, reward
 from .rules import RuleEngine
@@ -52,7 +53,7 @@ class StaticFirewall:
                     self.engine.decide(f.src, a, tick, reason=why, confidence=1.0,
                                        ttl=self.ban_ttl, remove_on_allow=False)
 
-    def learn(self, tick, flows, label_noise=0.0, rng=None) -> None:  # static: nothing to learn
+    def learn(self, tick, flows, label_noise=0.0, rng=None, label_fn=None) -> None:  # static: nothing to learn
         pass
 
 
@@ -61,7 +62,7 @@ class RLFirewall:
 
     def __init__(self, agent: DQNAgent, name: str = "rl", engine: Optional[RuleEngine] = None,
                  online: bool = False, epsilon: float = 0.0, counterfactual: bool = True,
-                 reward_cfg: Optional[RewardConfig] = None):
+                 reward_cfg: Optional[RewardConfig] = None, explain: bool = False):
         self.agent = agent
         self.name = name
         self.engine = engine or RuleEngine(ttl=30, origin=name)
@@ -73,6 +74,8 @@ class RLFirewall:
         self.reward_cfg = reward_cfg or RewardConfig()
         self.rewards: List[float] = []
         self._last = None
+        self.explainer = Explainer(agent) if explain else None
+        self.last_view = None  # (flows, q, actions) of the latest tick, for dashboards
 
     def decide(self, tick: int, flows: List[FlowStats]) -> None:
         prev = self.engine.actions()
@@ -82,25 +85,45 @@ class RLFirewall:
         if self.epsilon > 0 and len(flows):
             explore = self.agent.rng.random(len(flows)) < self.epsilon
             acts[explore] = self.agent.rng.integers(0, 3, size=int(explore.sum()))
-        for f, a, qrow in zip(flows, acts, q):
+        if self.explainer is not None and len(flows):
+            self.explainer.update_baseline(obs, acts)
+        for i, (f, a, qrow) in enumerate(zip(flows, acts, q)):
             srt = np.sort(qrow)
             margin = float(srt[-1] - srt[-2])
-            self.engine.decide(f.src, int(a), tick,
-                               reason=f"Q={qrow[int(a)]:.2f} ({ACTION_NAMES[int(a)]})",
-                               confidence=margin)
+            ev = self.engine.decide(f.src, int(a), tick,
+                                    reason=f"Q={qrow[int(a)]:.2f} ({ACTION_NAMES[int(a)]})",
+                                    confidence=margin)
+            if ev is not None and ev.kind in ("ADD", "UPDATE") and self.explainer is not None:
+                expl = self.explainer.explain(obs[i], int(a))
+                ev.rule.category = expl["category"] or ""
+                ev.rule.factors = expl["factors"]
+                ev.rule.explanation = summarize(expl)
         self._last = (obs, acts, prev)
+        self.last_view = (flows, q, acts)
 
     def learn(self, tick: int, flows: List[FlowStats], label_noise: float = 0.0,
-              rng: Optional[np.random.Generator] = None) -> None:
-        """Turn feedback on the last decisions into rewards (and gradient steps if online)."""
+              rng: Optional[np.random.Generator] = None,
+              label_fn: Optional[Callable[[FlowStats], Optional[bool]]] = None) -> None:
+        """Turn feedback on the last decisions into rewards (and gradient steps if online).
+
+        `label_fn(flow)` supplies the feedback signal (IDS, honeypot, analyst...).
+        It may return None when there is no feedback for that source, in which
+        case nothing is learned from it. Default: simulator ground truth + noise.
+        """
         if self._last is None:
             return
         obs, acts, prev = self._last
         rng = rng or self.agent.rng
         for i, f in enumerate(flows):
-            mal = bool(f.malicious)
-            if label_noise and rng.random() < label_noise:
-                mal = not mal
+            if label_fn is not None:
+                lbl = label_fn(f)
+                if lbl is None:
+                    continue
+                mal = bool(lbl)
+            else:
+                mal = bool(f.malicious)
+                if label_noise and rng.random() < label_noise:
+                    mal = not mal
             a, p = int(acts[i]), prev.get(f.src, ALLOW)
             r = reward(f, a, p, mal, self.reward_cfg)
             self.rewards.append(r)

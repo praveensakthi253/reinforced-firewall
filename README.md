@@ -5,7 +5,10 @@ It watches per-source traffic statistics every second, decides `ALLOW / RATE_LIM
 turns those decisions into expiring **iptables** rules, and keeps learning from feedback while it runs.
 It is benchmarked head-to-head against a conventional static rule set on identical traffic.
 
-![dashboard](docs/dashboard.jpg)
+![Security console](docs/dashboard.jpg)
+
+**Try it in one command:** `streamlit run streamlit_app.py` starts the dashboard *and* a firewall engine on
+simulated traffic. Launch attacks from the Attack Lab and watch the policy detect, explain and block them.
 
 **Stack:** Python · TensorFlow/Keras (policy network) · Gymnasium (OpenAI Gym API) · iptables · Scapy (pcap replay) · Streamlit + Altair (dashboard) · SQLite (telemetry) · pytest
 
@@ -131,13 +134,13 @@ python -m rlfw evaluate         # static vs RL frozen vs RL online -> results/ev
 python -m rlfw report           # charts -> docs/*.png
 python scripts/multi_seed.py    # mean ± std over 5 seeds
 
-python -m rlfw live --delay 0.3 # stream traffic, learn online, emit iptables (dry-run)
-python -m rlfw dashboard        # in a second terminal -> http://localhost:8501
+streamlit run streamlit_app.py  # dashboard + embedded engine -> http://localhost:8501
+python -m rlfw serve            # or run the engine standalone (sim, shadow mode); dashboard attaches to it
 
 python scripts/make_demo_pcap.py data/demo.pcap
 python -m rlfw pcap data/demo.pcap   # replay real packets; prints rules + iptables commands
 
-pytest                          # 24 tests
+pytest                          # 30 tests
 ```
 
 Example pcap replay output: a scanner and a SYN flood are blocked, and benign HTTPS and DNS clients are left alone.
@@ -155,34 +158,80 @@ docker run --rm --cap-add NET_ADMIN -p 8501:8501 rl-firewall live-iptables
 ```
 
 This executes rules inside the container's own network namespace. On a host, run
-`sudo python -m rlfw live --apply-iptables`. The chain is created on start and removed on exit.
+`sudo python -m rlfw serve --enforce`. The chain is created on start and removed on exit.
 
-## Dashboard
+## Security console
 
-- **Live traffic:** benign and malicious packets passed vs dropped, collateral damage, and attack packets that
-  leaked through, RL vs static
-- **Policy updates:** active rules with Q-value margins and hit counts, a rule event log (ADD, UPDATE, REMOVE,
-  EXPIRE) with the exact iptables command, rule-table size, reward curve, TD loss, and gradient steps
-- **RL vs static:** rolling F1 and FPR, plus rolling detection of never-seen attacks
-- **Offline evaluation:** full benchmark table, per-attack detection, and training curve
+A multi-page dashboard backed by a long-running engine service. The dashboard reads telemetry from SQLite and
+sends commands back to the engine through the same database.
+
+| Page | What it shows |
+|---|---|
+| **Overview** | Threats blocked, attack traffic stopped vs static rules, collateral damage, throughput, threat activity, the active incident, top talkers, an engine uptime card with pause and learning controls, and CSV export of incidents |
+| **Threats & Response** | Every active rule with **why it was written** (top features vs normal traffic) and an attack-pattern tag, analyst actions (unblock as a false positive, block, release, allowlist an IP or CIDR), top talkers with Q-values, and a rule event log with the exact iptables command |
+| **Attack Lab** | Launch any of 6 attacks or a legitimate flash crowd on demand, control speed and pause, and an **incident scoreboard** comparing RL vs static on every campaign (caught? how fast? any legitimate users blocked?) |
+| **Model & Learning** | Online gradient steps, replay buffer, TD loss, reward, rolling F1 vs static, detection of never-seen attacks, rule-table size, and decision latency |
+| **Benchmark** | The reproducible offline results below |
+
+![Attack Lab](docs/attack_lab.jpg)
+
+### Explainable decisions
+Every rule the policy writes carries an explanation computed by **occlusion attribution**. Each of the 23 features
+is replaced in turn by its value in *normal* traffic (a running mean of what the policy allows), and the drop in
+`Q(action) − Q(ALLOW)` measures that feature's contribution. All 23 variants go through the network in one batch,
+and explanations are computed only when a rule changes. Example from the pcap replay:
+
+```
+192.0.2.66  BLOCK  reconnaissance | SYN ratio 100% (normal 5%); sustained size variation 0.00 (normal 0.38); ...
+```
+
+### Human-in-the-loop and guardrails
+- **Analyst verdicts** pin an IP, so the policy cannot silently undo a human decision, and they become training
+  feedback: an unblocked false positive teaches the policy that the traffic was benign.
+- **Allowlist** (IPs and CIDRs) that can never be blocked. In live mode this host's own address is added automatically.
+- **Rate cap** on new rules per tick (default 50), which limits the blast radius of a misbehaving model.
+- **Shadow mode** is the default: decisions are logged and rendered as iptables commands but not enforced until `--enforce`.
+
+### Live traffic
+```bash
+sudo python -m rlfw serve --source live --iface en0 --honeypot-ports 23,2323,3389   # shadow mode
+RLFW_EMBED=0 streamlit run streamlit_app.py                                         # second terminal
+```
+Packets are captured with Scapy, bucketed per source per second, and turned into the same features the simulator
+produces. With no ground truth on a real network, the online learner only learns from **analyst verdicts** and
+**honeypot hits**, and sources nobody has labelled teach it nothing. Capture needs root (BPF/raw sockets). The
+capture logic is unit-tested with injected packets, but I have not run the live `sudo` path on a real interface
+in this repo's test suite.
+
+### Deploy a public demo (Streamlit Community Cloud)
+1. Push this repo to GitHub.
+2. On [share.streamlit.io](https://share.streamlit.io), create an app pointing at `streamlit_app.py` with Python 3.11.
+3. The app starts its own engine on simulated traffic, so no other service is needed. Set `RLFW_REPO_URL` in the
+   app's secrets or environment to make the sidebar link point to your repo.
+
+TensorFlow makes the image large. If the free tier runs short on memory, the dashboard still works with an engine
+running elsewhere (`RLFW_EMBED=0`).
 
 ## Project layout
 
 ```
 rlfw/
-  traffic.py     traffic simulator: benign profiles, known and novel attacks
+  traffic.py     traffic simulator: benign profiles, known and novel attacks, on-demand campaigns
   features.py    per-source feature extraction with history
   env.py         Gymnasium environment
   rewards.py     reward function
   agent.py       Double DQN (Keras), replay buffer, transition stitching, counterfactual replay
-  rules.py       rule engine (TTL, self-heal) + memory and iptables backends
+  explain.py     occlusion attribution and attack-pattern tags
+  rules.py       rule engine (TTL, self-heal, allowlist, rate cap, analyst pins) + iptables backend
   policies.py    StaticFirewall baseline, RLFirewall
-  harness.py     runs policies side by side on identical traffic
-  metrics.py     accuracy, packet-level, latency and rule-table metrics
-  train.py / evaluate.py / live.py / pcap.py / report.py / telemetry.py
-dashboard/app.py Streamlit dashboard
+  engine.py      real-time engine service: tick loop, command channel, campaign tracking
+  pcap.py        packet aggregation for .pcap replay and live capture
+  harness.py / metrics.py / evaluate.py / train.py / report.py / telemetry.py
+streamlit_app.py dashboard entry point (embeds an engine when none is running)
+dashboard/       pages, design system and SVG components
 scripts/         multi-seed evaluation, demo pcap generator
-tests/           24 tests: env checker, rule engine, injection, pcap parsing, DQN sanity
+tests/           30 tests: env checker, engine commands, analyst pins, guardrails, explanations,
+                 live-capture path, rule engine, injection, pcap parsing, DQN sanity
 ```
 
 ## Limitations (read before presenting this)
@@ -202,7 +251,7 @@ tests/           24 tests: env checker, rule engine, injection, pcap parsing, DQ
 ## Roadmap
 
 - Replay labelled real datasets (CIC-IDS2017 / UNSW-NB15) and report per-class results
-- Delayed and partial reward channel, such as Suricata EVE alerts as the feedback source
+- Suricata EVE alerts as an additional, delayed feedback source
 - nftables backend and eBPF/XDP fast path for BLOCK decisions
 - Adversarial self-play: an attacker agent that learns to evade the firewall agent
 - Rule compaction: collapse many /32 blocks into CIDR rules
