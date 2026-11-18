@@ -31,15 +31,21 @@ def main(argv=None) -> int:
 
     sub.add_parser("report", help="render PNG charts from results/ into docs/")
 
-    lv = sub.add_parser("live", help="stream traffic, learn online, write telemetry for the dashboard")
-    lv.add_argument("--model", default="models/dqn.keras")
-    lv.add_argument("--db", default="runs/live.db")
-    lv.add_argument("--ticks", type=int, default=None)
-    lv.add_argument("--delay", type=float, default=0.5, help="seconds per tick")
-    lv.add_argument("--seed", type=int, default=7)
-    lv.add_argument("--frozen", action="store_true", help="disable online learning")
-    lv.add_argument("--apply-iptables", action="store_true",
-                    help="really execute iptables commands (Linux + root only)")
+    sv = sub.add_parser("serve", aliases=["live"],
+                        help="run the firewall engine (simulated or live traffic) for the dashboard")
+    sv.add_argument("--model", default="models/dqn.keras")
+    sv.add_argument("--db", default="runs/live.db")
+    sv.add_argument("--source", choices=["sim", "live"], default="sim",
+                    help="sim = traffic simulator, live = sniff a network interface (root)")
+    sv.add_argument("--iface", default=None, help="interface for --source live (default: scapy's)")
+    sv.add_argument("--honeypot-ports", default="", help="comma list; any source touching them is malicious")
+    sv.add_argument("--tick", type=float, default=None,
+                    help="seconds per tick (default 0.5 for sim, 1.0 for live)")
+    sv.add_argument("--ticks", type=int, default=None, help="stop after N ticks")
+    sv.add_argument("--seed", type=int, default=7)
+    sv.add_argument("--frozen", action="store_true", help="disable online learning")
+    sv.add_argument("--enforce", "--apply-iptables", dest="enforce", action="store_true",
+                    help="really execute iptables commands (Linux + root). Default: shadow / dry-run")
 
     sub.add_parser("dashboard", help="launch the Streamlit dashboard")
 
@@ -58,13 +64,22 @@ def main(argv=None) -> int:
         from .report import make_report
         for p in make_report():
             print("wrote", p)
-    elif a.cmd == "live":
-        from .live import live
+    elif a.cmd in ("serve", "live"):
+        from .engine import Engine
         os.makedirs(os.path.dirname(a.db) or ".", exist_ok=True)
-        live(a.model, a.db, a.ticks, a.delay, a.seed, online=not a.frozen,
-             apply_iptables=a.apply_iptables)
+        tick = a.tick if a.tick is not None else (0.5 if a.source == "sim" else 1.0)
+        ports = [int(p) for p in a.honeypot_ports.split(",") if p.strip()]
+        eng = Engine(a.model, a.db, source=a.source, tick_seconds=tick, seed=a.seed,
+                     online=not a.frozen, apply_iptables=a.enforce, iface=a.iface,
+                     honeypot_ports=ports, verbose=True)
+        mode = "ENFORCING iptables" if a.enforce else "shadow mode (iptables dry-run)"
+        print(f"engine: source={a.source} tick={tick}s {mode} -> {a.db}. Ctrl-C to stop")
+        try:
+            eng.run(a.ticks)
+        except KeyboardInterrupt:
+            print("stopped")
     elif a.cmd == "dashboard":
-        app = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "dashboard", "app.py")
+        app = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "streamlit_app.py")
         return subprocess.call([sys.executable, "-m", "streamlit", "run", app])
     elif a.cmd == "pcap":
         from .pcap import analyze_pcap

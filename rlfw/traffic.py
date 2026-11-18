@@ -104,6 +104,7 @@ class TrafficSimulator:
         self._used_ips: set = set()
         self.flash_until = -1
         self.flash_mult = 1.0
+        self.campaigns: List[dict] = []
         c = self.config
         for _ in range(c.n_web):
             self._add("web_user", self._benign_ip(), {"base": self.rng.uniform(10, 60)})
@@ -148,36 +149,50 @@ class TrafficSimulator:
 
     # --------------------------------------------------------------- events
     def _maybe_spawn_events(self) -> None:
-        c, r, t = self.config, self.rng, self.t
+        c, r = self.config, self.rng
         if c.attack_kinds and r.random() < c.campaigns_per_100_ticks / 100:
-            kind = c.attack_kinds[r.integers(0, len(c.attack_kinds))]
-            dur = int(r.integers(20, 80))
-            n = {
-                "http_flood": int(r.integers(8, 20)),
-                "low_and_slow_scan": int(r.integers(2, 5)),
-            }.get(kind, int(r.integers(1, 4)))
-            for _ in range(n):
-                params = {
-                    "port_scan": {"base": r.uniform(80, 250)},
-                    "syn_flood": {"base": r.uniform(1500, 5000)},
-                    "ssh_bruteforce": {"base": r.uniform(60, 120)},
-                    "http_flood": {"base": r.uniform(40, 90), "port": 443 if r.random() < 0.5 else 80},
-                    "low_and_slow_scan": {"base": r.uniform(2, 6)},
-                    "dns_exfiltration": {"base": r.uniform(30, 70)},
-                }[kind]
-                self._add(kind, self._attacker_ip(), params, start=t, end=t + dur)
-        if t > self.flash_until and r.random() < c.flash_crowds_per_100_ticks / 100:
-            dur = int(r.integers(15, 40))
-            self.flash_until = t + dur
-            self.flash_mult = r.uniform(2.5, 5.0)
-            for _ in range(int(r.integers(6, 14))):
-                self._add(
-                    "flash_crowd_user",
-                    self._benign_ip(),
-                    {"base": r.uniform(15, 50)},
-                    start=t,
-                    end=t + dur,
-                )
+            self.spawn_campaign(c.attack_kinds[r.integers(0, len(c.attack_kinds))])
+        if self.t > self.flash_until and r.random() < c.flash_crowds_per_100_ticks / 100:
+            self.spawn_flash_crowd()
+
+    def spawn_campaign(self, kind: str, n: Optional[int] = None, duration: Optional[int] = None,
+                       injected: bool = False) -> dict:
+        """Start an attack campaign now. Returns a record with the attacker IPs."""
+        if kind not in SEVERITY:
+            raise ValueError(f"unknown attack kind {kind!r}")
+        r, t = self.rng, self.t
+        dur = int(duration or r.integers(20, 80))
+        if n is None:
+            n = {"http_flood": int(r.integers(8, 20)),
+                 "low_and_slow_scan": int(r.integers(2, 5))}.get(kind, int(r.integers(1, 4)))
+        ips = []
+        for _ in range(n):
+            params = {
+                "port_scan": {"base": r.uniform(80, 250)},
+                "syn_flood": {"base": r.uniform(1500, 5000)},
+                "ssh_bruteforce": {"base": r.uniform(60, 120)},
+                "http_flood": {"base": r.uniform(40, 90), "port": 443 if r.random() < 0.5 else 80},
+                "low_and_slow_scan": {"base": r.uniform(2, 6)},
+                "dns_exfiltration": {"base": r.uniform(30, 70)},
+            }[kind]
+            ips.append(self._add(kind, self._attacker_ip(), params, start=t, end=t + dur).ip)
+        rec = {"id": len(self.campaigns) + 1, "kind": kind, "start": t, "end": t + dur,
+               "ips": ips, "injected": injected}
+        self.campaigns.append(rec)
+        return rec
+
+    def spawn_flash_crowd(self, injected: bool = False) -> dict:
+        """Legitimate traffic surge: existing web users speed up and new users arrive."""
+        r, t = self.rng, self.t
+        dur = int(r.integers(15, 40))
+        self.flash_until = t + dur
+        self.flash_mult = r.uniform(2.5, 5.0)
+        ips = [self._add("flash_crowd_user", self._benign_ip(), {"base": r.uniform(15, 50)},
+                         start=t, end=t + dur).ip for _ in range(int(r.integers(6, 14)))]
+        rec = {"id": len(self.campaigns) + 1, "kind": "flash_crowd", "start": t, "end": t + dur,
+               "ips": ips, "injected": injected}
+        self.campaigns.append(rec)
+        return rec
 
     # ------------------------------------------------------------- per tick
     def step(self) -> List[FlowStats]:
