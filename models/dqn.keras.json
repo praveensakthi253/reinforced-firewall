@@ -1,0 +1,19 @@
+{
+  "obs_dim": 23,
+  "n_actions": 3,
+  "hidden": [
+    128,
+    64
+  ],
+  "lr": 0.001,
+  "gamma": 0.9,
+  "batch_size": 128,
+  "buffer_size": 100000,
+  "train_every": 4,
+  "target_update_every": 500,
+  "sync_every": 25,
+  "eps_start": 1.0,
+  "eps_end": 0.02,
+  "eps_decay_steps": 60000,
+  "env_steps": 183922
+}
