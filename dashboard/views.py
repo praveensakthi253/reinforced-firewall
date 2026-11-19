@@ -10,9 +10,9 @@ import streamlit as st
 
 from rlfw.telemetry import read_meta
 
-from .common import (C, DB, LABELS, PATTERN_COLORS, PATTERN_ICONS, ROOT, T, action_tag, bars, card, chart,
-                     cmd, donut, esc, feed, gauge, header, kpis, list_row, load_ticks, pct, pill_bars, q,
-                     rolling_scores, rows_html, stats, topbar)
+from .common import (C, DB, LABELS, PATTERN_COLORS, PATTERN_ICON, ROOT, T, action_tag, bars, card, card_title,
+                     chart, cmd, esc, gauge, header, html_list, icon, list_item, load_ticks, meter, pattern, pct,
+                     pill_bars, q, rolling_scores, stats, table)
 
 
 def _settings():
@@ -20,11 +20,6 @@ def _settings():
     return s.get("refresh", 2), s.get("window", 30), s.get("history", 400)
 
 
-def _fmt_pct(v, digits=1):
-    return "—" if v != v else f"{v:.{digits}f}%"
-
-
-# =================================================================== overview
 def _page(name):
     return st.session_state.get("_pages", {}).get(name)
 
@@ -41,6 +36,12 @@ def _uptime(meta) -> str:
     return f"{secs // 3600:02d}:{secs % 3600 // 60:02d}:{secs % 60:02d}"
 
 
+def _export_button(key: str):
+    st.download_button("Export CSV", _export_csv(), "rlfw-incidents.csv", "text/csv",
+                       icon=":material/download:", use_container_width=True, key=key)
+
+
+# =================================================================== overview
 def overview():
     refresh, window, history = _settings()
 
@@ -52,12 +53,11 @@ def overview():
             a, b = st.columns(2)
             lab = _page("lab")
             if lab is not None:
-                a.page_link(lab, label="＋ Launch attack", use_container_width=True)
-            b.download_button("Export incidents", _export_csv(), "rlfw-incidents.csv", "text/csv",
-                               use_container_width=True, key="export")
+                a.page_link(lab, label="Launch attack", icon=":material/bolt:", use_container_width=True)
+            with b:
+                _export_button("export-overview")
 
-        header("Security Overview", "Detect, explain and stop threats with a self-learning firewall.",
-               meta, actions)
+        header("Security overview", "Detect, explain and stop threats with a self-learning firewall.", meta, actions)
         rl, st_ = load_ticks(history)
         if rl is None or rl.empty:
             st.info("Waiting for the engine to produce data…")
@@ -66,104 +66,100 @@ def overview():
         last, last_s = rl.tail(window), st_.tail(window)
         tick = int(meta.get("tick", 0))
 
-        new_blocks = q("SELECT COUNT(*) n FROM rule_events WHERE policy='rl' AND kind='ADD' AND tick > ?",
-                       (tick - window,))
-        nb = int(new_blocks.n.iloc[0]) if not new_blocks.empty else 0
+        nb = q("SELECT COUNT(*) n FROM rule_events WHERE policy='rl' AND kind='ADD' AND tick > ?", (tick - window,))
+        nb = int(nb.n.iloc[0]) if not nb.empty else 0
         stopped, stopped_s = pct(last.mal_dropped, last.mal_pkts), pct(last_s.mal_dropped, last_s.mal_pkts)
         coll, coll_s = pct(last.benign_dropped, last.benign_pkts), pct(last_s.benign_dropped, last_s.benign_pkts)
-        items = [("Threats blocked", f"{int(rl.rules.iloc[-1])}", "active",
-                  f'<span class="chip">{nb}</span> new in the last {window} s', None)]
+        items = [("Threats blocked", f"{int(rl.rules.iloc[-1])}", "active", f"{nb} new in the last {window} s", None)]
         if sim:
-            items += [
-                ("Attack traffic stopped", "—" if stopped != stopped else f"{stopped:.0f}", None if stopped != stopped else "%",
-                 "no attack traffic right now" if stopped != stopped else
-                 f'<span class="chip">{"▲" if stopped >= stopped_s else "▼"}</span> static rules: {stopped_s:.0f}%',
-                 None if stopped != stopped else ("good" if stopped >= stopped_s else "bad")),
-                ("Legit traffic dropped", f"{coll:.2f}", "%",
-                 f'<span class="chip">{"▼" if coll <= coll_s else "▲"}</span> static rules: {coll_s:.1f}%',
-                 "good" if coll <= coll_s else "bad"),
-            ]
+            if stopped != stopped:
+                items.append(("Attack traffic stopped", "—", None, "No attack traffic in this window", None))
+            else:
+                items.append(("Attack traffic stopped", f"{stopped:.0f}", "%", f"Static rules: {stopped_s:.0f}%",
+                              "good" if stopped >= stopped_s else "bad"))
+            items.append(("Legitimate traffic dropped", f"{coll:.2f}", "%", f"Static rules: {coll_s:.1f}%",
+                          "good" if coll <= coll_s else "bad"))
         else:
-            d = pct(last.benign_dropped, last.benign_pkts)
-            items += [("Would drop (shadow)", f"{d:.2f}", "%", "nothing is enforced in shadow mode", None),
-                      ("Rules suppressed", f"{sum(meta.get('suppressed', {}).values())}", None,
-                       "by allowlist, rate cap and analyst pins", None)]
-        items.append(("Traffic", f"{(last.benign_pkts + last.mal_pkts).mean():,.0f}", "pkt/s",
-                      f'<span class="chip">{int(last.sources.iloc[-1])}</span> active sources', None))
+            items.append(("Would drop (shadow)", f"{pct(last.benign_dropped, last.benign_pkts):.2f}", "%",
+                          "Nothing is enforced in shadow mode", None))
+            items.append(("Suppressed by guardrails", f"{sum(meta.get('suppressed', {}).values())}", None,
+                          "Allowlist, rate cap, analyst pins", None))
+        items.append(("Throughput", f"{(last.benign_pkts + last.mal_pkts).mean():,.0f}", "pkt/s",
+                      f"{int(last.sources.iloc[-1])} active sources", None))
         stats(items)
 
         c1, c2, c3 = st.columns([2.05, 1, 1.05], gap="medium")
         with c1, card("r1-activity"):
-            st.markdown("### Threat activity")
             bucket = max(10, window // 2)
+            card_title("Threat activity", f"New rules per {bucket} s")
             ev = q("SELECT tick FROM rule_events WHERE policy='rl' AND kind IN ('ADD','UPDATE') AND tick > ?",
                    (tick - 7 * bucket,))
             vals, labs = [], []
             for k in range(6, -1, -1):
                 lo, hi = tick - (k + 1) * bucket, tick - k * bucket
                 vals.append(float(((ev.tick > lo) & (ev.tick <= hi)).sum()) if not ev.empty else 0.0)
-                labs.append("now" if k == 0 else f"−{(k * bucket) // 60}m{(k * bucket) % 60:02d}s"
-                            if k * bucket >= 60 else f"−{k * bucket}s")
+                s = k * bucket
+                labs.append("Now" if k == 0 else (f"−{s // 60}m {s % 60:02d}s" if s >= 60 else f"−{s}s"))
             hi_idx = max(range(len(vals)), key=lambda i: vals[i]) if any(vals) else None
-            st.markdown(f'<div class="section-note">New rules every {bucket} s · hatched = quiet</div>',
-                        unsafe_allow_html=True)
             pill_bars(vals, labs, hi_idx, value_fmt="{:,.0f} rules")
         with c2, card("r1-incident"):
-            st.markdown("### Active incident")
+            card_title("Active incident")
             act = q("SELECT category, COUNT(*) n, MIN(created) since, SUM(hits) hits FROM active_rules "
                     "WHERE policy='rl' AND category != '' GROUP BY category ORDER BY n DESC LIMIT 1")
             if act.empty:
-                st.markdown('<div class="big-green">All clear</div><div class="muted">No active threats. '
-                            'The policy is watching every source, every second.</div>', unsafe_allow_html=True)
+                st.markdown('<div class="big">All clear</div><div class="muted">No active threats. Every source is '
+                            're-evaluated each second.</div>', unsafe_allow_html=True)
             else:
                 r = act.iloc[0]
-                st.markdown(f'<div class="big-green">{esc(str(r.category).capitalize())}</div>'
-                            f'<div class="muted">{int(r.n)} source{"s" if r.n != 1 else ""} blocked · since t = '
-                            f'{int(r.since)} s<br>{int(r.hits or 0):,} packets dropped so far</div>',
+                name = str(r.category)
+                st.markdown(f'<div class="big">{esc(name[:1].upper() + name[1:])}</div>'
+                            f'<div class="muted">{int(r.n)} source{"s" if r.n != 1 else ""} blocked since '
+                            f't = {int(r.since)} s<br>{int(r.hits or 0):,} packets dropped</div>',
                             unsafe_allow_html=True)
-            st.write("")
+            st.markdown('<div style="height:6px"></div>', unsafe_allow_html=True)
             thr = _page("threats")
             if thr is not None:
-                st.page_link(thr, label="Respond", use_container_width=True)
+                st.page_link(thr, label="Respond", icon=":material/arrow_forward:", use_container_width=True)
         with c3, card("r1-threats"):
-            st.markdown("### Active threats")
-            ar = q("SELECT src, action, category, created, hits FROM active_rules WHERE policy='rl' "
+            card_title("Active threats", "Newest first")
+            ar = q("SELECT src, category, created, hits FROM active_rules WHERE policy='rl' "
                    "ORDER BY created DESC LIMIT 5")
-            rows_html([list_row(PATTERN_ICONS.get(r.category, "❔"), PATTERN_COLORS.get(r.category, "#6b7280"),
-                                esc(r.src), f"{esc(r.category or 'unclassified')} · since t = {int(r.created)} s",
-                                mono=True) for _, r in ar.iterrows()])
+            html_list([list_item(PATTERN_ICON.get(r.category, "unknown"), PATTERN_COLORS.get(r.category, "#64748b"),
+                                 esc(r.src), f"{esc((r.category or 'unclassified').capitalize())} · "
+                                 f"since t = {int(r.created)} s", mono=True)
+                       for _, r in ar.iterrows()], empty="No active threats")
 
         d1, d2, d3 = st.columns([1.25, 1.05, 0.95], gap="medium")
         with d1, card("r2-talkers"):
-            st.markdown("### Top talkers")
-            srcs = q("SELECT src, pkts, dport, rl_action FROM sources ORDER BY pkts DESC LIMIT 5")
-            icon = {"BLOCK": ("⛔", "#dc2626"), "RATE_LIMIT": ("⏳", "#d97706"), "ALLOW": ("✓", "#15803d")}
-            rows_html([list_row(icon.get(r.rl_action, ("•", "#6b7280"))[0], icon.get(r.rl_action, ("", "#6b7280"))[1],
-                                esc(r.src), f"Sending to port <b>{int(r.dport)}</b> · {int(r.pkts):,} pkt/s",
-                                action_tag(r.rl_action), mono=True) for _, r in srcs.iterrows()])
+            card_title("Top talkers", "By packets per second")
+            srcs = q("SELECT src, pkts, dport, rl_action FROM sources ORDER BY pkts DESC LIMIT 4")
+            ic = {"BLOCK": ("block", T["red"]), "RATE_LIMIT": ("clock", T["amber"]), "ALLOW": ("check", T["g600"])}
+            html_list([list_item(*ic.get(r.rl_action, ("unknown", "#64748b")), esc(r.src),
+                                 f"Port <b>{int(r.dport)}</b> · {int(r.pkts):,} pkt/s", action_tag(r.rl_action),
+                                 mono=True) for _, r in srcs.iterrows()], empty="No traffic yet")
         with d2, card("r2-gauge"):
             if sim:
-                st.markdown("### Attack traffic stopped")
-                frac = pct(rl.mal_dropped, rl.mal_pkts) / 100
-                gauge(frac, f"of attack packets · last {len(rl)} s",
-                      [("Stopped", T["g700"]), ("Leaked", "#b9c0b8")])
+                card_title("Attack traffic stopped", f"Last {len(rl)} s")
+                gauge(pct(rl.mal_dropped, rl.mal_pkts) / 100, "of attack packets dropped",
+                      [("Stopped", T["g700"]), ("Leaked", "#c9d0c8")])
             else:
-                st.markdown("### Traffic allowed")
-                frac = 1 - pct(rl.benign_dropped, rl.benign_pkts) / 100
-                gauge(frac, f"of packets · last {len(rl)} s", [("Allowed", T["g700"]), ("Would drop", "#b9c0b8")])
+                card_title("Traffic allowed", f"Last {len(rl)} s")
+                gauge(1 - pct(rl.benign_dropped, rl.benign_pkts) / 100, "of packets allowed",
+                      [("Allowed", T["g700"]), ("Would drop", "#c9d0c8")])
         with d3, card("dark-engine"):
-            st.markdown("### Engine uptime")
+            card_title("Engine uptime", f"Tick {meta.get('tick_seconds', 0)} s")
             st.markdown(f'<div class="timer">{_uptime(meta)}</div>', unsafe_allow_html=True)
             paused, online = meta.get("paused", False), meta.get("online", True)
             b1, b2 = st.columns(2)
-            if b1.button("▶ Resume" if paused else "⏸ Pause", key="eng-pause", use_container_width=True):
-                cmd("resume" if paused else "pause", "engine resumed" if paused else "engine paused")
-            if b2.button("⏹ Freeze" if online else "🧠 Learn", key="eng-learn", type="primary",
-                         use_container_width=True, help="Toggle online learning"):
-                cmd("learning", "learning off" if online else "learning on", on=not online)
-            st.markdown(f'<div class="muted" style="text-align:center;margin-top:8px">'
-                        f'{int(rl.grad_steps.iloc[-1] or 0):,} online updates · tick {meta.get("tick_seconds", 0)} s'
-                        f'</div>', unsafe_allow_html=True)
+            if b1.button("Resume" if paused else "Pause", key="eng-pause", use_container_width=True,
+                         icon=":material/play_arrow:" if paused else ":material/pause:"):
+                cmd("resume" if paused else "pause", "Engine resumed" if paused else "Engine paused")
+            if b2.button("Freeze" if online else "Learn", key="eng-learn", type="primary", use_container_width=True,
+                         icon=":material/ac_unit:" if online else ":material/school:",
+                         help="Toggle online learning"):
+                cmd("learning", "Online learning off" if online else "Online learning on", on=not online)
+            st.markdown(f'<div class="dark-foot">{int(rl.grad_steps.iloc[-1] or 0):,} online model updates</div>',
+                        unsafe_allow_html=True)
 
     body()
 
@@ -172,21 +168,25 @@ def overview():
 def threats():
     refresh, window, history = _settings()
     meta = read_meta(DB)
-    topbar("Threats & Response", "Every rule the policy wrote, why it wrote it, and analyst controls", meta)
+
+    def actions():
+        _export_button("export-threats")
+
+    header("Threats & response", "Every rule the policy wrote, why it wrote it, and analyst controls.", meta, actions)
 
     with card("actions"):
-        st.markdown("**Analyst actions**. Verdicts override the policy and become training feedback.")
+        card_title("Analyst actions", "Verdicts override the policy and become training feedback")
         # Streamlit resets a selectbox whose options change, and live IPs change every tick,
         # so the picker works from a snapshot that only refreshes on demand.
         if "ip_options" not in st.session_state or st.session_state.pop("_refresh_ips", False):
             srcs = q("SELECT src FROM active_rules WHERE policy='rl' UNION SELECT src FROM sources")
             st.session_state["ip_options"] = sorted(srcs.src) if not srcs.empty else []
-        c0, c1, c2, c3, c4, c5 = st.columns([0.35, 2.65, 1.3, 1.3, 1.3, 1.3])
-        if c0.button("↻", help="Refresh the IP list from live traffic"):
+        c0, c1, c2, c3, c4, c5 = st.columns([0.42, 2.6, 1.3, 1.1, 1.15, 1.2], vertical_alignment="center")
+        if c0.button("", icon=":material/refresh:", help="Refresh the IP list from live traffic", key="ip-refresh"):
             st.session_state["_refresh_ips"] = True
             st.rerun()
         ip = c1.selectbox("Source IP", st.session_state["ip_options"], index=None, key="ip_pick",
-                          accept_new_options=True, placeholder="Pick or type an IP…",
+                          accept_new_options=True, placeholder="Select or type an IP address",
                           label_visibility="collapsed")
 
         def valid():
@@ -194,185 +194,188 @@ def threats():
                 ipaddress.ip_address(ip or "")
                 return True
             except ValueError:
-                st.toast("Pick or type a valid IP address first", icon="⚠️")
+                st.toast("Select or type a valid IP address first", icon=":material/warning:")
                 return False
 
-        if c2.button("✅ Unblock (FP)", use_container_width=True,
+        if c2.button("Unblock", icon=":material/lock_open:", use_container_width=True,
                      help="False positive: lift the rule, pin the IP as benign, teach the policy") and valid():
             cmd("unblock", f"{ip} unblocked and marked benign", src=ip)
-        if c3.button("⛔ Block", use_container_width=True, help="Pin a block and label the IP malicious") \
-                and valid():
+        if c3.button("Block", icon=":material/block:", use_container_width=True,
+                     help="Pin a block and label the IP malicious") and valid():
             cmd("block", f"{ip} blocked and marked malicious", src=ip)
-        if c4.button("↩ Release", use_container_width=True, help="Remove the analyst pin") and valid():
+        if c4.button("Release", icon=":material/undo:", use_container_width=True,
+                     help="Remove the analyst pin and hand the IP back to the policy") and valid():
             cmd("release", f"{ip} handed back to the policy", src=ip)
-        if c5.button("➕ Allowlist", use_container_width=True, help="Never block this IP") and valid():
+        if c5.button("Allowlist", icon=":material/verified_user:", use_container_width=True,
+                     help="Never block this IP") and valid():
             cmd("allow", f"{ip} allowlisted", entry=ip, note="analyst")
-        a1, a2, a3 = st.columns([3, 1.3, 3.9])
-        cidr = a1.text_input("Allowlist a CIDR", placeholder="e.g. 10.0.0.0/8", label_visibility="collapsed")
-        if a2.button("Add to allowlist", use_container_width=True):
+        a1, a2, _ = st.columns([3.02, 1.3, 3.45], vertical_alignment="center")
+        cidr = a1.text_input("Allowlist a network", placeholder="Allowlist a network, e.g. 10.0.0.0/8",
+                             label_visibility="collapsed")
+        if a2.button("Add network", icon=":material/add:", use_container_width=True):
             try:
                 net = str(ipaddress.ip_network(cidr.strip(), strict=False))
                 cmd("allow", f"{net} allowlisted", entry=net, note="analyst")
             except ValueError:
-                st.toast("Enter a valid IP or CIDR, e.g. 10.0.0.0/8", icon="⚠️")
+                st.toast("Enter a valid IP or CIDR, e.g. 10.0.0.0/8", icon=":material/warning:")
 
     @st.fragment(run_every=refresh)
     def body():
-        rules = q("SELECT src, action, category AS pattern, explanation AS why, ROUND(confidence,3) AS confidence, "
-                  "hits, created, expires FROM active_rules WHERE policy='rl' ORDER BY created DESC")
         tick = read_meta(DB).get("tick", 0)
+        rules = q("SELECT src, action, category, explanation, confidence, hits, expires FROM active_rules "
+                  "WHERE policy='rl' ORDER BY created DESC LIMIT 60")
         with card("rules"):
-            st.subheader(f"Active rules ({len(rules)})")
-            if rules.empty:
-                st.markdown('<div class="empty">No active rules.</div>', unsafe_allow_html=True)
-            else:
-                rules["expires in"] = (rules.expires - tick).clip(lower=0).astype(str) + " s"
-                st.dataframe(
-                    rules.drop(columns=["created", "expires"]), hide_index=True, use_container_width=True,
-                    column_config={
-                        "why": st.column_config.TextColumn("why (top factors vs normal traffic)", width="large"),
-                        "confidence": st.column_config.ProgressColumn("Q-margin", min_value=0, max_value=5,
-                                                                      format="%.2f"),
-                        "hits": st.column_config.NumberColumn("packets dropped", format="%d"),
-                    })
+            card_title(f"Active rules · {len(rules)}", "Why = top features compared with normal traffic")
+            table([{
+                "src": esc(r.src), "action": action_tag(r.action), "pattern": pattern(r.category),
+                "why": esc(r.explanation or r.get("reason", "") or "—"),
+                "conf": meter(float(r.confidence or 0), 5.0),
+                "hits": f"{int(r.hits or 0):,}", "exp": f"{max(0, int(r.expires - tick))} s",
+            } for _, r in rules.iterrows()], [
+                ("src", "Source", "mono"), ("action", "Action", ""), ("pattern", "Pattern", ""),
+                ("why", "Why", "why"), ("conf", "Q-margin", ""), ("hits", "Dropped", "num"),
+                ("exp", "Expires", "num muted"),
+            ], max_height=440, empty="No active rules")
 
-        left, right = st.columns([3, 2], gap="medium")
+        left, right = st.columns([1.75, 1], gap="medium")
         with left, card("talkers"):
-            st.subheader("Top talkers right now")
+            card_title("Top talkers", "Q-values per action from the policy network")
             src = q("SELECT src, pkts, dport, ports, q_allow, q_rate, q_block, rl_action, static_action, label "
-                    "FROM sources ORDER BY pkts DESC LIMIT 25")
-            if not src.empty:
-                if src.label.isna().all():
-                    src = src.drop(columns=["label"])
-                st.dataframe(src, hide_index=True, use_container_width=True, column_config={
-                    "pkts": st.column_config.NumberColumn("pkt/s", format="%d"),
-                    "ports": st.column_config.NumberColumn("dst ports"),
-                    "q_allow": st.column_config.NumberColumn("Q allow", format="%.2f"),
-                    "q_rate": st.column_config.NumberColumn("Q limit", format="%.2f"),
-                    "q_block": st.column_config.NumberColumn("Q block", format="%.2f"),
-                    "rl_action": "RL", "static_action": "static",
-                    "label": st.column_config.TextColumn("ground truth (sim)"),
-                })
+                    "FROM sources ORDER BY pkts DESC LIMIT 15")
+            sim = not src.empty and src.label.notna().any()
+            cols = [("src", "Source", "mono"), ("pkts", "pkt/s", "num"), ("dport", "Port", "num"),
+                    ("q", "Q allow / limit / block", "num mono"), ("rl", "RL", ""), ("st", "Static", "")]
+            if sim:
+                cols.append(("truth", "Ground truth", "muted"))
+            table([{
+                "src": esc(r.src), "pkts": f"{int(r.pkts):,}", "dport": int(r.dport),
+                "q": f"{r.q_allow:.2f} / {r.q_rate:.2f} / {r.q_block:.2f}",
+                "rl": action_tag(r.rl_action), "st": action_tag(r.static_action),
+                "truth": esc(LABELS.get(r.label, (r.label or "").replace("_", " "))),
+            } for _, r in src.iterrows()], cols, max_height=420, empty="No traffic yet")
         with right, card("allow"):
-            st.subheader("Allowlist & guardrails")
+            card_title("Allowlist & guardrails")
             al = q("SELECT entry, note FROM allowlist")
             if al.empty:
-                st.markdown('<div class="empty">Allowlist is empty.</div>', unsafe_allow_html=True)
-            else:
-                for _, r in al.iterrows():
-                    x1, x2 = st.columns([4, 1])
-                    x1.markdown(f"`{r.entry}` · {r.note}")
-                    if x2.button("remove", key=f"rm-{r.entry}"):
-                        cmd("disallow", f"{r.entry} removed", entry=r.entry)
+                st.markdown('<div class="empty">The allowlist is empty.</div>', unsafe_allow_html=True)
+            for _, r in al.iterrows():
+                x1, x2 = st.columns([4, 1.3], vertical_alignment="center")
+                x1.markdown(f'<span class="mono" style="font-size:13px">{esc(r.entry)}</span> '
+                            f'<span class="muted">· {esc(r.note)}</span>', unsafe_allow_html=True)
+                if x2.button("Remove", key=f"rm-{r.entry}", use_container_width=True):
+                    cmd("disallow", f"{r.entry} removed", entry=r.entry)
             sup = read_meta(DB).get("suppressed", {})
-            st.caption(f"Blocked by guardrails: allowlist {sup.get('allowlist', 0)} · "
-                       f"rate cap {sup.get('rate_cap', 0)} · analyst pins {sup.get('analyst_pin', 0)}")
-            st.subheader("Recent actions")
+            st.markdown(f'<div class="note">Decisions stopped by guardrails: allowlist <b>{sup.get("allowlist", 0)}</b>'
+                        f' · rate cap <b>{sup.get("rate_cap", 0)}</b> · analyst pins <b>{sup.get("analyst_pin", 0)}</b>'
+                        f'</div>', unsafe_allow_html=True)
+            card_title("Recent actions")
             cm = q("SELECT kind, status, result FROM commands ORDER BY id DESC LIMIT 6")
-            if cm.empty:
-                st.markdown('<div class="empty">No commands yet.</div>', unsafe_allow_html=True)
-            else:
-                st.dataframe(cm, hide_index=True, use_container_width=True)
+            html_list([list_item("check" if r.status == "done" else "unknown",
+                                 T["g600"] if r.status == "done" else T["red"],
+                                 esc(r.kind.capitalize()), esc(r.result or r.status)) for _, r in cm.iterrows()],
+                      empty="No actions yet")
 
         with card("log"):
-            st.subheader("Rule event log")
-            ev = q("SELECT tick AS t, kind AS event, src, action, category AS pattern, ROUND(confidence,3) AS confidence, "
-                   "explanation AS why, commands AS iptables FROM rule_events WHERE policy='rl' "
-                   "ORDER BY id DESC LIMIT 300")
-            st.dataframe(ev, hide_index=True, use_container_width=True, height=320,
-                         column_config={"iptables": st.column_config.TextColumn("iptables command", width="large"),
-                                        "why": st.column_config.TextColumn(width="medium")})
+            card_title("Rule event log", "Exact iptables command for every change")
+            ev = q("SELECT tick, kind, src, action, category, commands FROM rule_events WHERE policy='rl' "
+                   "ORDER BY id DESC LIMIT 200")
+            table([{
+                "t": f"{int(r.tick):,}", "kind": esc(r.kind.capitalize()), "src": esc(r.src),
+                "action": action_tag(r.action), "pattern": pattern(r.category) if r.category else "",
+                "cmd": esc((r.commands or "").replace("\n", "  ⏎  ")),
+            } for _, r in ev.iterrows()], [
+                ("t", "t (s)", "num muted"), ("kind", "Event", "nowrap"), ("src", "Source", "mono"),
+                ("action", "Action", ""), ("pattern", "Pattern", ""), ("cmd", "iptables", "mono cmd"),
+            ], max_height=380, empty="No rule changes yet")
 
     body()
 
 
 # ================================================================ attack lab
 SCENARIOS = [
-    ("port_scan", "🔭", "Port scan", "100–250 SYNs/s across hundreds of ports", "known"),
-    ("syn_flood", "🌊", "SYN flood", "1.5–5k half-open connections per second", "known"),
-    ("ssh_bruteforce", "🔑", "SSH brute force", "Rapid logins, ~90% auth failures", "known"),
-    ("http_flood", "🤖", "Botnet HTTP flood", "8–20 bots, each under per-IP limits", "known"),
-    ("low_and_slow_scan", "🐢", "Low-and-slow scan", "3–8 ports/s, persistent, stealthy", "novel"),
-    ("dns_exfiltration", "📤", "DNS exfiltration", "Large high-entropy DNS queries", "novel"),
-    ("flash_crowd", "🎉", "Flash crowd (legit)", "Real users surge 2.5–5×: should NOT be blocked", "benign"),
+    ("port_scan", "recon", "Port scan", "100–250 SYNs per second across hundreds of ports.", "Known"),
+    ("syn_flood", "flood", "SYN flood", "1,500–5,000 half-open connections per second.", "Known"),
+    ("ssh_bruteforce", "key", "SSH brute force", "Rapid login attempts, ~90% authentication failures.", "Known"),
+    ("http_flood", "bot", "Botnet HTTP flood", "8–20 bots, each staying under per-IP thresholds.", "Known"),
+    ("low_and_slow_scan", "slow", "Low-and-slow scan", "3–8 ports per second, persistent and quiet.", "Novel"),
+    ("dns_exfiltration", "exfil", "DNS exfiltration", "Large, high-entropy DNS queries leaving the network.", "Novel"),
+    ("flash_crowd", "users", "Flash crowd", "Legitimate 2.5–5× traffic surge. Should not be blocked.", "Benign"),
 ]
+TAG_CLS = {"Known": "muted", "Novel": "violet", "Benign": "allow"}
+TAG_COLOR = {"Known": T["g700"], "Novel": "#6d28d9", "Benign": T["g600"]}
 
 
 def attack_lab():
     refresh, window, history = _settings()
     meta = read_meta(DB)
-    topbar("Attack Lab", "Launch attacks on demand and watch the policy respond", meta)
+    header("Attack lab", "Launch attacks on demand and compare how each firewall responds.", meta)
     if meta.get("source") == "live":
         st.warning("The engine is running on live traffic. Attack injection is only available in simulation mode.")
         return
-
-    st.markdown('<div class="section-note">Known = seen during training. <b>Novel</b> = never seen; '
-                'the online learner has to adapt. Flash crowd is legitimate traffic and checks for false positives.</div>',
-                unsafe_allow_html=True)
-    cols = st.columns(4)
-    for i, (kind, icon, name, desc, tag) in enumerate(SCENARIOS):
+    st.markdown('<div class="note" style="margin:18px 0 12px"><b>Known</b> attacks were in the training data. '
+                '<b>Novel</b> attacks were not, so the online learner has to adapt. The flash crowd is legitimate '
+                'traffic and tests for false positives.</div>', unsafe_allow_html=True)
+    cols = st.columns(4, gap="medium")
+    for i, (kind, ic, name, desc, tag) in enumerate(SCENARIOS):
         with cols[i % 4], card(f"scn-{kind}"):
-            color = {"known": T["g700"], "novel": "#6d5bd0", "benign": T["g500"]}[tag]
-            st.markdown(f"**{icon} {name}** &nbsp;<span class='badge' style='--c:{color}'>{tag}</span>",
-                        unsafe_allow_html=True)
-            st.caption(desc)
-            if st.button("Launch", key=f"go-{kind}", use_container_width=True, type="primary"):
+            st.markdown(f'<div class="scn"><div class="ic" style="--c:{TAG_COLOR[tag]}">{icon(ic, 18)}</div>'
+                        f'<div><div class="n">{esc(name)}</div><span class="tag {TAG_CLS[tag]}">{tag}</span></div></div>'
+                        f'<div class="scn-d">{esc(desc)}</div>', unsafe_allow_html=True)
+            if st.button("Launch", key=f"go-{kind}", use_container_width=True, type="primary",
+                         icon=":material/play_arrow:"):
                 cmd("inject", f"{name} launched", kind=kind)
-
-    with card("controls"):
-        e1, e2, e3, e4 = st.columns([1, 1, 2, 2])
-        paused = meta.get("paused", False)
-        if e1.button("▶ Resume" if paused else "⏸ Pause", use_container_width=True):
-            cmd("resume" if paused else "pause", "resumed" if paused else "paused")
-        online = meta.get("online", True)
-        if e2.button("🧠 Learning: ON" if online else "🧠 Learning: OFF", use_container_width=True,
+    with cols[3], card("scn-controls"):
+        card_title("Simulation")
+        paused, online = meta.get("paused", False), meta.get("online", True)
+        if st.button("Resume simulation" if paused else "Pause simulation", use_container_width=True, key="lab-pause",
+                     icon=":material/play_arrow:" if paused else ":material/pause:"):
+            cmd("resume" if paused else "pause", "Resumed" if paused else "Paused")
+        if st.button("Freeze learning" if online else "Resume learning", use_container_width=True, key="lab-learn",
+                     icon=":material/ac_unit:" if online else ":material/school:",
                      help="Toggle online learning"):
-            cmd("learning", f"online learning {'off' if online else 'on'}", on=not online)
-        speed = e3.select_slider("Simulation speed", options=[2.0, 1.0, 0.5, 0.25, 0.1],
-                                 value=meta.get("tick_seconds", 0.5) if meta.get("tick_seconds") in
-                                 [2.0, 1.0, 0.5, 0.25, 0.1] else 0.5,
-                                 format_func=lambda v: f"{1 / v:g}× ticks/s")
-        if speed != meta.get("tick_seconds"):
-            cmd("speed", f"speed set to {1 / speed:g} ticks/s", seconds=speed)
-        e4.caption("Each tick is one simulated second of traffic. Auto-generated background attacks also "
-                   "appear at random, just like a real network.")
+            cmd("learning", f"Online learning {'off' if online else 'on'}", on=not online)
+        opts = [2.0, 1.0, 0.5, 0.25, 0.1]
+        cur = meta.get("tick_seconds", 0.5)
+        speed = st.select_slider("Speed", options=opts, value=cur if cur in opts else 0.5,
+                                 format_func=lambda v: f"{1 / v:g} ticks/s", key="lab-speed")
+        if speed != cur:
+            cmd("speed", f"Speed set to {1 / speed:g} ticks/s", seconds=speed)
 
     @st.fragment(run_every=refresh)
     def scoreboard():
         with card("scoreboard"):
-            st.subheader("Incident scoreboard")
-            st.markdown('<div class="section-note">Ground truth from the simulator: which firewall caught each '
-                        'campaign and how fast.</div>', unsafe_allow_html=True)
+            card_title("Incident scoreboard", "Ground truth from the simulator: who caught each campaign, and how fast")
             cp = q("SELECT * FROM campaigns ORDER BY id DESC LIMIT 30")
-            if cp.empty:
-                st.markdown('<div class="empty">No campaigns yet. Launch one above.</div>', unsafe_allow_html=True)
-                return
             tick = read_meta(DB).get("tick", 0)
 
             def verdict(blocked, n, first, seen, benign):
                 if benign:
-                    return "✅ no legit users blocked" if blocked == 0 else f"⚠️ {blocked}/{n} legit users blocked"
+                    if blocked == 0:
+                        return f'<span class="verdict ok">{icon("check", 15)}No legitimate users blocked</span>'
+                    return (f'<span class="verdict warn">{icon("unknown", 15)}{blocked} of {n} legitimate users '
+                            f'blocked</span>')
                 if not blocked:
-                    return "❌ missed"
-                ttm = (first - seen) if seen is not None and first is not None else None
-                return f"✅ {blocked}/{n} blocked" + (f" in {int(ttm)} s" if ttm is not None else "")
+                    return f'<span class="verdict miss">{icon("block", 15)}Missed</span>'
+                ttm = "" if seen is None or first is None else f" <small>in {int(first - seen)} s</small>"
+                return f'<span class="verdict ok">{icon("check", 15)}{blocked} of {n} blocked{ttm}</span>'
 
-            rows = []
-            for _, c in cp.iterrows():
-                benign = c.kind == "flash_crowd"
-                seen = None if pd.isna(c.first_seen) else c.first_seen
-                rows.append({
-                    "#": int(c.id),
-                    "scenario": LABELS.get(c.kind, c.kind),
-                    "origin": "you" if c.injected else "background",
-                    "status": "active" if c.end > tick else "ended",
-                    "sources": int(c.n),
-                    "RL firewall": verdict(int(c.rl_blocked), int(c.n),
-                                           None if pd.isna(c.rl_first_block) else c.rl_first_block, seen, benign),
-                    "Static rules": verdict(int(c.static_blocked), int(c.n),
-                                            None if pd.isna(c.static_first_block) else c.static_first_block, seen, benign),
-                })
-            st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
+            def nn(v):
+                return None if pd.isna(v) else v
+
+            table([{
+                "id": int(c.id), "scn": esc(LABELS.get(c.kind, c.kind)),
+                "origin": '<span class="tag violet">You</span>' if c.injected else '<span class="tag muted">Background</span>',
+                "status": '<span class="tag allow"><span class="d"></span>Active</span>' if c.end > tick
+                          else '<span class="tag muted">Ended</span>',
+                "n": int(c.n),
+                "rl": verdict(int(c.rl_blocked), int(c.n), nn(c.rl_first_block), nn(c.first_seen), c.kind == "flash_crowd"),
+                "st": verdict(int(c.static_blocked), int(c.n), nn(c.static_first_block), nn(c.first_seen),
+                              c.kind == "flash_crowd"),
+            } for _, c in cp.iterrows()], [
+                ("id", "#", "num muted"), ("scn", "Scenario", "nowrap"), ("origin", "Origin", ""),
+                ("status", "Status", ""), ("n", "Sources", "num"), ("rl", "RL firewall", ""),
+                ("st", "Static rules", ""),
+            ], max_height=460, empty="No campaigns yet. Launch one above.")
 
     scoreboard()
 
@@ -384,70 +387,64 @@ def model_page():
     @st.fragment(run_every=refresh)
     def body():
         meta = read_meta(DB)
-        topbar("Model & Learning", "Double DQN policy · counterfactual online learning", meta)
+        header("Model & learning", "Double DQN policy with counterfactual online learning.", meta)
         rl, st_ = load_ticks(history)
         if rl is None or rl.empty:
             st.info("Waiting for data…")
             return
         sim = meta.get("source") != "live"
         loss = rl.loss.dropna()
-        items = [
-            ("Gradient steps (online)", f"{int(rl.grad_steps.iloc[-1] or 0):,}", None, None),
-            ("Replay buffer", f"{int(rl.buffer.iloc[-1] or 0):,}", "transitions", None),
-            ("TD loss", f"{loss.iloc[-1]:.4f}" if not loss.empty else "—", None, None),
-            ("Mean reward", f"{rl.reward.tail(window).mean():.3f}", f"last {window} s", None),
-            ("Analyst labels", f"{meta.get('analyst_labels', 0)}", "human feedback", None),
-        ]
+        items = []
         if sim:
             rs, ss = rolling_scores(rl, window), rolling_scores(st_, window)
-            items.insert(0, ("Rolling F1", f"{rs.f1.iloc[-1]:.3f}", f"static: {ss.f1.iloc[-1]:.3f}",
-                             "good" if rs.f1.iloc[-1] >= ss.f1.iloc[-1] else "bad"))
-        kpis(items)
+            items.append(("Rolling F1", f"{rs.f1.iloc[-1]:.3f}", None, f"Static rules: {ss.f1.iloc[-1]:.3f}", None))
+        items += [
+            ("Online updates", f"{int(rl.grad_steps.iloc[-1] or 0):,}", None, "Gradient steps since start", None),
+            ("Replay buffer", f"{int(rl.buffer.iloc[-1] or 0):,}", None, "Stored transitions", None),
+            ("TD loss", f"{loss.iloc[-1]:.4f}" if not loss.empty else "—", None, "Huber loss", None),
+        ]
+        stats(items)
         if sim:
-            a, b = st.columns(2, gap="large")
-            with a, card("m1"):
-                st.subheader("Detection quality (rolling F1)")
+            a, b = st.columns(2, gap="medium")
+            with a, card("m-f1"):
+                card_title("Detection quality", f"Rolling F1 over {window} s")
                 chart(pd.DataFrame({"tick": rl.tick, "RL firewall": rs.f1, "Static rules": ss.f1}).set_index("tick"),
                       {"RL firewall": C["rl"], "Static rules": C["static"]}, y_title="F1")
-            with b, card("m2"):
-                st.subheader("Never-seen attacks detected")
+            with b, card("m-novel"):
+                card_title("Never-seen attacks detected", "Share of novel-attack decisions flagged")
                 chart(pd.DataFrame({"tick": rl.tick, "RL firewall": rs.novel_detection,
                                     "Static rules": ss.novel_detection}).set_index("tick"),
-                      {"RL firewall": C["rl"], "Static rules": C["static"]}, y_title="share flagged",
-                      y_format=".0%")
-        a, b = st.columns(2, gap="large")
-        with a, card("m3"):
-            st.subheader("Reward per decision")
-            chart(pd.DataFrame({"tick": rl.tick, "reward": rl.reward.rolling(window, min_periods=1).mean()})
-                  .set_index("tick"), {"reward": C["warn"]}, y_title="mean reward")
-        with b, card("m4"):
-            st.subheader("TD loss")
-            chart(pd.DataFrame({"tick": rl.tick, "loss": rl.loss.rolling(window, min_periods=1).mean()})
-                  .set_index("tick"), {"loss": C["accent"]}, y_title="Huber loss", y_format=".4f")
-        a, b = st.columns(2, gap="large")
-        with a, card("m5"):
-            st.subheader("Rule table size")
+                      {"RL firewall": C["rl"], "Static rules": C["static"]}, y_format=".0%")
+        a, b = st.columns(2, gap="medium")
+        with a, card("m-reward"):
+            card_title("Reward per decision", f"Rolling mean over {window} s")
+            chart(pd.DataFrame({"tick": rl.tick, "Reward": rl.reward.rolling(window, min_periods=1).mean()})
+                  .set_index("tick"), {"Reward": T["g600"]})
+        with b, card("m-loss"):
+            card_title("Training loss", "Temporal-difference error")
+            chart(pd.DataFrame({"tick": rl.tick, "TD loss": rl.loss.rolling(window, min_periods=1).mean()})
+                  .set_index("tick"), {"TD loss": "#6d28d9"}, y_format=".4f")
+        a, b = st.columns(2, gap="medium")
+        with a, card("m-rules"):
+            card_title("Rule table size", "Active rules per firewall")
             chart(pd.DataFrame({"tick": rl.tick, "RL firewall": rl.rules, "Static rules": st_.rules})
-                  .set_index("tick"), {"RL firewall": C["rl"], "Static rules": C["static"]},
-                  y_title="active rules", y_format=",.0f")
-        with b, card("m6"):
-            st.subheader("Decision latency")
+                  .set_index("tick"), {"RL firewall": C["rl"], "Static rules": C["static"]}, y_format=",.0f")
+        with b, card("m-latency"):
+            card_title("Decision latency", "Microseconds per source, per tick")
             chart(pd.DataFrame({"tick": rl.tick, "RL firewall": rl.latency_us, "Static rules": st_.latency_us})
-                  .set_index("tick"), {"RL firewall": C["rl"], "Static rules": C["static"]},
-                  y_title="µs per source", y_format=".1f")
-        with st.expander("How the model works"):
+                  .set_index("tick"), {"RL firewall": C["rl"], "Static rules": C["static"]}, y_format=".1f")
+        with card("m-how"):
+            card_title("How the model works")
             st.markdown("""
-- **State (23 features per source IP, per second):** rates, SYN/handshake/failure ratios, port & host fan-out,
-  packet-size variation, payload entropy, plus history: sustained rate, distinct ports ever probed,
-  persistence, the current rule on that IP, and how many peers hit the same port.
-- **Actions:** `ALLOW`, `RATE_LIMIT` (50 pkt/s hashlimit), `BLOCK` (DROP). Every rule carries a TTL.
-- **Reward:** +1 × severity for blocking attacks, −1.5 for blocking legitimate users, −0.05 for changing a
-  rule (anti-flapping).
-- **Network:** Double DQN, MLP 128→64, target network, Huber loss. Inference is mirrored into NumPy (~15 µs).
-- **Online learning without exploration:** once feedback arrives (simulator labels, honeypot hits or analyst
-  verdicts), the reward of *every* action is known, so counterfactual transitions are replayed and no random
-  actions are ever taken on live traffic.
-- **Explanations:** occlusion attribution against a running baseline of normal traffic.
+- **State.** 23 features per source IP per second: rates, SYN, handshake and failure ratios, port and host fan-out,
+  packet-size variation, payload entropy, plus history such as sustained rate, distinct ports probed, persistence,
+  the current rule on that IP, and how many peers hit the same port.
+- **Actions.** `ALLOW`, `RATE_LIMIT` (50 pkt/s hashlimit) and `BLOCK` (DROP). Every rule carries a TTL.
+- **Reward.** +1 × severity for blocking attacks, −1.5 for blocking legitimate users, −0.05 for changing a rule.
+- **Network.** Double DQN, MLP 128 → 64, target network, Huber loss. Inference is mirrored into NumPy (~15 µs).
+- **Safe online learning.** Once feedback arrives (simulator labels, honeypot hits or analyst verdicts) the reward of
+  every action is known, so counterfactual transitions are replayed and no random actions touch live traffic.
+- **Explanations.** Occlusion attribution against a running baseline of normal traffic.
 """)
 
     body()
@@ -456,39 +453,43 @@ def model_page():
 # ================================================================= benchmark
 def benchmark():
     meta = read_meta(DB)
-    topbar("Offline Benchmark", "Static rules vs RL on identical traffic, reproducible from the CLI", meta)
+    header("Benchmark", "Static rules vs reinforcement learning on identical traffic. Reproducible from the CLI.", meta)
     ms = os.path.join(ROOT, "results", "multi_seed.json")
     ev_path = os.path.join(ROOT, "results", "eval.json")
     if os.path.exists(ms):
         m = json.load(open(ms))["mean_std"]
         f = {p: m[p]["f1"][0] for p in m}
-        kpis([
-            ("F1 · RL online", f"{f['rl_online']:.3f}", "keeps learning in deployment", None),
-            ("F1 · static rules", f"{f['static']:.3f}", "hand-tuned thresholds", "bad"),
-            ("F1 · RL frozen", f"{f['rl_frozen']:.3f}", "no learning after training", None),
-            ("DNS exfil caught", f"{m['rl_online']['dns_exfiltration'][0]:.0%}",
-             f"never seen in training · static {m['static']['dns_exfiltration'][0]:.0%}", "good"),
-            ("Legit traffic dropped", f"{m['rl_online']['benign_pkts_dropped_pct'][0]:.1f}%",
-             f"static rules: {m['static']['benign_pkts_dropped_pct'][0]:.1f}%", "good"),
+        stats([
+            ("F1 · RL online", f"{f['rl_online']:.3f}", None,
+             f"Frozen RL {f['rl_frozen']:.3f} · mean of 5 unseen seeds", None),
+            ("F1 · static rules", f"{f['static']:.3f}", None, "Hand-tuned thresholds", "bad"),
+            ("DNS exfiltration caught", f"{100 * m['rl_online']['dns_exfiltration'][0]:.0f}", "%",
+             f"Never seen in training · static {100 * m['static']['dns_exfiltration'][0]:.0f}%", "good"),
+            ("Legitimate traffic dropped", f"{m['rl_online']['benign_pkts_dropped_pct'][0]:.1f}", "%",
+             f"Static rules: {m['static']['benign_pkts_dropped_pct'][0]:.1f}%", "good"),
         ])
-        st.caption("Mean over 5 unseen traffic seeds · `python scripts/multi_seed.py`")
     if os.path.exists(ev_path):
         ev = json.load(open(ev_path))
         summ = pd.DataFrame(ev["summary"]).set_index("policy")
         with card("bench-bars"):
-            st.subheader("Detection rate by traffic type")
+            card_title("Detection rate by traffic type", "Share of decisions that flagged the source")
             by = pd.DataFrame({p: s["detection_rate_by_label"] for p, s in zip(summ.index, ev["summary"])})
-            by.index = [LABELS.get(i, i.replace("_", " ")) for i in by.index]
-            bars(by, {"static": C["static"], "rl_frozen": C["accent"], "rl_online": C["rl"]}, y_title="flagged")
+            by.index = [LABELS.get(i, i.replace("_", " ").capitalize()) for i in by.index]
+            by = by.rename(columns={"static": "Static rules", "rl_frozen": "RL frozen", "rl_online": "RL online"})
+            bars(by, {"Static rules": C["static"], "RL frozen": C["accent"], "RL online": C["rl"]})
         with card("bench-table"):
-            st.subheader("Full results (seed 1000, 2,000 s of traffic)")
-            st.dataframe(summ.drop(columns=["detection_rate_by_label"]).T.astype(str), use_container_width=True)
+            card_title("Full results", f"Seed {ev['config']['seed']} · {ev['config']['ticks']:,} s of traffic")
+            from rlfw.evaluate import ROWS
+            names = {"static": "Static rules", "rl_frozen": "RL frozen", "rl_online": "RL online"}
+            table([{"metric": esc(label), **{p: esc(summ.loc[p, key]) for p in summ.index}} for key, label in ROWS],
+                  [("metric", "Metric", "")] + [(p, names.get(p, p), "num") for p in summ.index])
     else:
         st.info("Run `python -m rlfw evaluate` to produce benchmark results.")
     hist = os.path.join(ROOT, "results", "train_history.json")
     if os.path.exists(hist):
         with card("bench-train"):
-            st.subheader("Training curve")
+            card_title("Training curve", "Offline training on known attacks only")
             h = pd.DataFrame(json.load(open(hist))).set_index("episode")
-            chart(h[["f1", "fpr", "epsilon"]], {"f1": C["rl"], "fpr": C["bad"], "epsilon": C["muted"]},
-                  x="episode", y_title="")
+            h = h[["f1", "fpr", "epsilon"]].rename(columns={"f1": "F1", "fpr": "False-positive rate",
+                                                            "epsilon": "Exploration ε"})
+            chart(h, {"F1": C["rl"], "False-positive rate": C["bad"], "Exploration ε": C["muted"]}, x="episode")

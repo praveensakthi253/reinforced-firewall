@@ -57,6 +57,7 @@ class Engine:
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._camp_state: Dict[int, dict] = {}
+        self.health = {"step_ms": 0.0, "lag_ms": 0.0, "slow_steps": 0, "stalls": 0}
 
         self.sim = None
         self.capture = None
@@ -245,7 +246,7 @@ class Engine:
             iptables="enforcing" if self.apply_iptables else "dry-run",
             shadow=not self.apply_iptables, chain=self.backend.chain,
             suppressed=self.rl.engine.suppressed, honeypot_ports=sorted(self.honeypot_ports),
-            analyst_labels=len(self.analyst), **extra)
+            analyst_labels=len(self.analyst), health=self.health, **extra)
 
     def run(self, ticks: Optional[int] = None) -> None:
         if self.capture is not None:
@@ -255,11 +256,26 @@ class Engine:
         nxt = time.monotonic()
         try:
             while not self._stop.is_set() and (ticks is None or self.tick < ticks):
+                t0 = time.monotonic()
                 self.step()
+                work = time.monotonic() - t0
+                self.health["step_ms"] = round(1000 * work, 1)
+                if work > max(1.0, 4 * self.tick_seconds):
+                    self.health["slow_steps"] += 1
+                    if self.verbose:
+                        print(f"warning: tick {self.tick} took {work:.2f}s of work", flush=True)
                 nxt += self.tick_seconds
                 delay = nxt - time.monotonic()
                 if delay > 0:
                     self._stop.wait(delay)
+                    late = time.monotonic() - nxt
+                    self.health["lag_ms"] = round(1000 * max(0.0, late), 1)
+                    if late > max(1.0, 4 * self.tick_seconds):
+                        # The OS woke us up late (e.g. macOS throttling a background-priority process).
+                        self.health["stalls"] += 1
+                        if self.verbose:
+                            print(f"warning: scheduler woke the engine {late:.2f}s late at tick {self.tick}",
+                                  flush=True)
                 else:
                     nxt = time.monotonic()  # fell behind: don't try to catch up in a burst
         finally:
