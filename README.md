@@ -140,7 +140,7 @@ python -m rlfw serve            # or run the engine standalone (sim, shadow mode
 python scripts/make_demo_pcap.py data/demo.pcap
 python -m rlfw pcap data/demo.pcap   # replay real packets; prints rules + iptables commands
 
-pytest                          # 30 tests
+pytest                          # 31 tests
 ```
 
 Example pcap replay output: a scanner and a SYN flood are blocked, and benign HTTPS and DNS clients are left alone.
@@ -230,7 +230,7 @@ rlfw/
 streamlit_app.py dashboard entry point (embeds an engine when none is running)
 dashboard/       pages, design system and SVG components
 scripts/         multi-seed evaluation, demo pcap generator
-tests/           30 tests: env checker, engine commands, analyst pins, guardrails, explanations,
+tests/           31 tests: env checker, engine commands, analyst pins, guardrails, explanations,
                  live-capture path, rule engine, injection, pcap parsing, DQN sanity
 ```
 

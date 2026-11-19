@@ -126,3 +126,13 @@ def test_live_mode_with_injected_packets(tmp_path, model):
     scanner = type("F", (), {"src": "192.0.2.99", "ports": frozenset({2323}), "malicious": None})()
     assert eng.label_fn(benign) is None      # no feedback -> nothing learned
     assert eng.label_fn(scanner) is True     # honeypot hit
+
+
+def test_run_loop_reports_health(tmp_path, model):
+    db = str(tmp_path / "t.db")
+    eng = Engine(model, db, tick_seconds=0.01, auto_attacks=False)
+    eng.run(ticks=5)
+    assert eng.tick == 5
+    assert set(eng.health) == {"step_ms", "lag_ms", "slow_steps", "stalls"}
+    assert eng.health["step_ms"] > 0
+    assert _q(db, "SELECT key FROM meta WHERE key='health'") == [("health",)]
