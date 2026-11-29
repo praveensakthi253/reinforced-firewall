@@ -126,6 +126,7 @@ Attackers use RFC 5737 / RFC 6598 documentation address ranges, never real hosts
 ## Quick start
 
 ```bash
+git clone https://github.com/praveensakthi253/reinforced-firewall.git && cd reinforced-firewall
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 
@@ -206,8 +207,8 @@ in this repo's test suite.
 ### Deploy a public demo (Streamlit Community Cloud)
 1. Push this repo to GitHub.
 2. On [share.streamlit.io](https://share.streamlit.io), create an app pointing at `streamlit_app.py` with Python 3.11.
-3. The app starts its own engine on simulated traffic, so no other service is needed. Set `RLFW_REPO_URL` in the
-   app's secrets or environment to make the sidebar link point to your repo.
+3. The app starts its own engine on simulated traffic, so no other service is needed. The sidebar's "View source"
+   link points to this repository; set `RLFW_REPO_URL` to point it at a fork.
 
 TensorFlow makes the image large. If the free tier runs short on memory, the dashboard still works with an engine
 running elsewhere (`RLFW_EMBED=0`).
