@@ -28,7 +28,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ASSETS = os.path.join(ROOT, "dashboard", "assets")
 DB = os.environ.get("RLFW_DB", os.path.join(ROOT, "runs", "live.db"))
 MODEL = os.environ.get("RLFW_MODEL", os.path.join(ROOT, "models", "dqn.keras"))
-REPO_URL = os.environ.get("RLFW_REPO_URL", "")
+REPO_URL = os.environ.get("RLFW_REPO_URL", "https://github.com/praveensakthi253/reinforced-firewall")
 
 # -------------------------------------------------------------------- tokens
 T = {
