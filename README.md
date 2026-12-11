@@ -7,12 +7,17 @@ It is benchmarked head-to-head against a conventional static rule set on identic
 
 ![Security console](docs/dashboard.jpg)
 
-**Try it in one command:** `streamlit run streamlit_app.py` starts the dashboard *and* a firewall engine on
-simulated traffic. Launch attacks from the Attack Lab and watch the policy detect, explain and block them.
+To try it, run `streamlit run streamlit_app.py`. This starts the dashboard and a firewall engine on simulated
+traffic; launch attacks from the Attack Lab and watch the policy detect, explain and block them.
 
 **Stack:** Python · TensorFlow/Keras (policy network) · Gymnasium (OpenAI Gym API) · iptables · Scapy (pcap replay) · Streamlit + Altair (dashboard) · SQLite (telemetry) · pytest
 
----
+## Why I built it
+
+Static firewall rules only catch what someone has already written a threshold for: they miss slow or
+distributed attacks, and thresholds tight enough to catch those start blocking legitimate traffic. I wanted to
+find out whether a reinforcement-learning agent could learn the behaviour of attacks instead, keep learning
+once deployed, and still be safe to run against real iptables rules.
 
 ## Results
 
@@ -87,7 +92,7 @@ flowchart LR
 | **Reward** | Blocking an attack: +1 × severity. Rate-limiting it: +0.4 × severity. Allowing it: −1 × severity. Allowing benign traffic: +0.1. Rate-limiting it: −0.6. Blocking it: **−1.5** (false positives cost availability). Changing a rule: −0.05 (discourages flapping). |
 | **Agent** | Double DQN, target network, Huber loss, gradient clipping, 100k replay buffer, ε-greedy only during offline training |
 
-**Design decisions worth discussing**
+### Design decisions
 
 1. **One shared policy per source IP.** Consecutive Gym steps belong to *different* IPs, so a naive
    `(s, a, r, s')` would link unrelated hosts. `TransitionStitcher` links each decision to the *same* IP's next
@@ -235,7 +240,7 @@ tests/           31 tests: env checker, engine commands, analyst pins, guardrail
                  live-capture path, rule engine, injection, pcap parsing, DQN sanity
 ```
 
-## Limitations (read before presenting this)
+## Limitations
 
 - **Synthetic traffic.** The headline numbers come from a simulator I designed, so the attacks are cleaner and
   more separable than real traffic. Treat the results as evidence that the *approach* works, not as a
